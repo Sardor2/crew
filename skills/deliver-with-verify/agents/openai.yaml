@@ -1,0 +1,6 @@
+interface:
+  display_name: "Deliver with Verify"
+  short_description: "Deliver one ticket through review, acceptance testing and PR checks"
+  default_prompt: "Use $deliver-with-verify for the specified issue."
+policy:
+  allow_implicit_invocation: false

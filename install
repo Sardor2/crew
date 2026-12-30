@@ -1,0 +1,43 @@
+#!/bin/sh
+# Link this clone's skills and subagent definitions into the user-level agent folders.
+# Usage: ./install            link, or refresh links
+#        ./install --uninstall   remove the links this script made
+set -eu
+repo=$(cd "$(dirname "$0")" && pwd -P)
+mode=${1:-install}
+failed=0
+
+# link <target> <link>: point <link> at <target>, leaving anything that is not ours alone.
+link() {
+  target=$1 link=$2
+  if [ -L "$link" ]; then
+    current=$(cd "$(dirname "$link")" && cd "$(dirname "$(readlink "$link")")" 2>/dev/null && pwd -P) || current="(missing)"
+    current=$current/$(basename "$(readlink "$link")")
+    case "$current" in
+      "$repo"/*|"$HOME/.agents/skills"/*) rm "$link" ;;
+      *) echo "skip  $link (a link to $current, not made by crew)"; failed=1; return ;;
+    esac
+  elif [ -e "$link" ]; then
+    echo "skip  $link (exists and is not a link)"; failed=1; return
+  fi
+  if [ "$mode" = "--uninstall" ]; then echo "gone  $link"; return; fi
+  mkdir -p "$(dirname "$link")"
+  ln -s "$target" "$link"
+  echo "link  $link -> $target"
+}
+
+for skill in "$repo"/skills/*/; do
+  name=$(basename "$skill")
+  # Claude's link goes first: on uninstall it must be checked while the link it points at still exists.
+  link "../../.agents/skills/$name" "$HOME/.claude/skills/$name"
+  link "$repo/skills/$name" "$HOME/.agents/skills/$name"
+done
+for agent in "$repo"/agents/claude/*.md; do
+  link "$agent" "$HOME/.claude/agents/$(basename "$agent")"
+done
+if [ -d "$HOME/.codex" ]; then
+  for agent in "$repo"/agents/codex/*.toml; do
+    link "$agent" "$HOME/.codex/agents/$(basename "$agent")"
+  done
+fi
+exit $failed

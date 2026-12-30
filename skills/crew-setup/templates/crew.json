@@ -1,0 +1,12 @@
+{
+  "worker_prefix": "<project>-ticket-",
+  "workflow_paths": ["<regex for build and lint configuration, e.g. ^justfile$>"],
+  "required_checks": ["<check CI does not run, named as in delivery.md>"],
+  "caps": {
+    "auth_paths": "(session|password|sign-?in|log-?in|authenticat|csrf|cookie)",
+    "migrations_with_destructive_keywords": {
+      "path": "^<migrations folder>/",
+      "content": "\\b(DROP|DELETE|UPDATE|TRUNCATE|RENAME|ALTER\\s+COLUMN|SET\\s+NOT\\s+NULL)\\b"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+interface:
+  display_name: "Captain"
+  short_description: "Manage ticket delivery through workers and grade each pull request"
+  default_prompt: "Use $captain for the specified issues."
+policy:
+  allow_implicit_invocation: false

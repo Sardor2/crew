@@ -1,0 +1,6 @@
+interface:
+  display_name: "Crew Setup"
+  short_description: "Write a project's delivery contract for captain and deliver-with-verify"
+  default_prompt: "Use $crew-setup in this project."
+policy:
+  allow_implicit_invocation: false

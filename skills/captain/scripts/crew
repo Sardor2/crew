@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Mechanics for the captain skill: start ticket workers in T3 Code or Herdr and collect gradeable facts.
+
+Judgment stays in the captain skill. Every command stops and reports when a fact is missing.
+Run it from the project checkout. Project facts come from docs/agents/crew.json in the main checkout.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+GRADES = {"high": "0e8a16", "medium": "d4a72c", "low": "b42318"}
+# Paths that change how every later PR is verified, in any project.
+WORKFLOW = r"^(\.github/|scripts/|\.agents/|\.claude/|\.codex/|docs/agents/|CODING_STANDARDS\.md$)|(^|/)(AGENTS|CLAUDE)\.md$"
+CONFIG_PATH = "docs/agents/crew.json"
+CONFIG_KEYS = {"worker_prefix", "branch_prefix", "max_workers", "worker_command", "workflow_paths", "required_checks", "caps"}
+SKILLS = Path(__file__).resolve().parents[2]
+
+
+def fail(message):
+    sys.exit(f"crew: {message}")
+
+
+def run(command, cwd=None, check=True):
+    result = subprocess.run(command, cwd=cwd, text=True, capture_output=True)
+    if check and result.returncode:
+        fail(f"{' '.join(command[:3])} failed: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout.strip()
+
+
+def main_checkout():
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    return Path(common).parent
+
+
+def config():
+    """The project's crew.json with defaults filled in."""
+    root = main_checkout()
+    file = root / CONFIG_PATH
+    if not file.exists():
+        fail(f"{file} is missing; run the crew-setup skill in this project")
+    try:
+        given = json.loads(file.read_text())
+    except ValueError as error:
+        fail(f"{file} is not valid JSON: {error}")
+    unknown = sorted(set(given) - CONFIG_KEYS)
+    if unknown:
+        fail(f"{file} has unknown keys: {', '.join(unknown)}")
+    return {
+        # Herdr names are shared by every repo on the machine, so the default carries the project name.
+        "worker_prefix": f"{root.name}-ticket-",
+        "branch_prefix": "ticket/",
+        "max_workers": 3,
+        "worker_command": ["claude"],
+        "workflow_paths": [],
+        "required_checks": [],
+        "caps": {},
+        **given,
+    }
+
+
+def worker_name(number):
+    return f"{config()['worker_prefix']}{number}"
+
+
+def hc():
+    binary = os.environ.get("CREW_HC_BIN") or shutil.which("hc") or shutil.which("herdr-core")
+    if not binary:
+        fallback = Path.home() / ".local/bin/hc"
+        binary = str(fallback) if fallback.exists() else None
+    return binary or fail("hc (herdr-core) not found; set CREW_HC_BIN")
+
+
+def runtime():
+    """Where the captain runs: t3, herdr or none. CREW_RUNTIME overrides detection."""
+    chosen = os.environ.get("CREW_RUNTIME")
+    if chosen:
+        return chosen if chosen in ("t3", "herdr") else fail("CREW_RUNTIME must be t3 or herdr")
+    if os.environ.get("HC_TERMINAL_ID"):
+        return "herdr"
+    return "t3" if os.environ.get("T3CODE_THREAD_ID") else "none"
+
+
+def terminals():
+    return json.loads(run([hc(), "ls", "--json"])).get("terminals", [])
+
+
+def workers():
+    if runtime() != "herdr":
+        return {}
+    name = re.compile(re.escape(config()["worker_prefix"]) + r"(\d+)")
+    found = {}
+    for terminal in terminals():
+        match = name.fullmatch(terminal.get("name") or "")
+        if match:
+            found[int(match.group(1))] = terminal
+    return found
+
+
+def worktree(number):
+    """Return the ticket's worktree path and private git directory, or (None, None)."""
+    wanted = f"refs/heads/{config()['branch_prefix']}{number}-"
+    path = branch = None
+    for line in run(["git", "worktree", "list", "--porcelain"]).splitlines() + [""]:
+        if line.startswith("worktree "):
+            path = line[9:]
+        elif line.startswith("branch "):
+            branch = line[7:]
+        elif not line:
+            if path and branch and branch.startswith(wanted):
+                return Path(path), Path(run(["git", "rev-parse", "--absolute-git-dir"], cwd=path))
+            path = branch = None
+    return None, None
+
+
+def pull_request(number):
+    fields = "number,url,headRefName,headRefOid,isDraft,state,labels,mergeable"
+    found = json.loads(run(["gh", "pr", "list", "--state", "all", "--limit", "100", "--json", fields]))
+    wanted = f"{config()['branch_prefix']}{number}-"
+    matches = [pr for pr in found if pr["headRefName"].startswith(wanted)]
+    return matches[0] if matches else None
+
+
+def open_issue(number):
+    issue = json.loads(run(["gh", "issue", "view", str(number), "--json", "state,title"]))
+    if issue["state"] != "OPEN":
+        fail(f"issue #{number} is {issue['state']}")
+    return issue
+
+
+def brief(args):
+    """T3 Code: print what the captain passes to delegate_task with isolation "worktree"."""
+    if runtime() != "t3":
+        fail("brief is for T3 Code; in Herdr run crew spawn")
+    path, _ = worktree(args.ticket)
+    if path:
+        fail(f"ticket #{args.ticket} already has a worktree at {path}; message its worker instead of starting another")
+    issue = open_issue(args.ticket)
+    repo = json.loads(run(["gh", "repo", "view", "--json", "nameWithOwner"]))["nameWithOwner"]
+    task = (f"Deliver GitHub issue #{args.ticket} of {repo}. Follow "
+            f"{SKILLS / 'deliver-with-verify/SKILL.md'} for `#{args.ticket} manager=t3`. "
+            "Your checkout is your own worktree for this ticket. You are the implementer: write the code "
+            "and the fixes yourself. Spawn only the subagents that skill calls for: the two reviewers "
+            "and the acceptance testers.")
+    print(json.dumps({"ticket": args.ticket, "issue_title": issue["title"],
+                      "title": worker_name(args.ticket), "isolation": "worktree", "task": task}, indent=2))
+
+
+def spawn(args):
+    if runtime() != "herdr":
+        fail("spawn is for Herdr; in T3 Code run crew brief and delegate the printed task")
+    parent = os.environ.get("HC_TERMINAL_ID") or fail("run this from a Herdr terminal (HC_TERMINAL_ID is unset)")
+    settings = config()
+    name = worker_name(args.ticket)
+    live = workers()
+    if args.ticket in live:
+        fail(f"{name} already runs in {live[args.ticket]['address']}; steer it with hc send")
+    if len(live) >= settings["max_workers"]:
+        fail(f"{len(live)} workers already run (limit {settings['max_workers']}); the ticket stays queued")
+    issue = open_issue(args.ticket)
+    command = list(settings["worker_command"])
+    for flag in ("model", "effort"):
+        if getattr(args, flag):
+            command += [f"--{flag}", getattr(args, flag)]
+    task = f"/deliver-with-verify #{args.ticket} manager={parent}"
+    launched = json.loads(run([
+        hc(), "run", "--bg", "--json", "--outlive-parent", "--name", name,
+        "--cwd", str(main_checkout()), "--label", f"crew.ticket={args.ticket}", *command, task,
+    ]))
+    sent = (launched.get("first_message") or {}).get("sent")
+    print(json.dumps({"ticket": args.ticket, "title": issue["title"], "terminal": launched.get("address"),
+                      "name": name, "command": command, "task_sent": sent}))
+    if sent is False:
+        fail(f"the task did not reach {name}; read its screen (hc read {name}) before resending")
+
+
+def status(_args):
+    live = workers()
+    tickets = set(live)
+    branch = re.compile(r"branch refs/heads/" + re.escape(config()["branch_prefix"]) + r"(\d+)-")
+    for line in run(["git", "worktree", "list", "--porcelain"]).splitlines():
+        match = branch.match(line)
+        if match:
+            tickets.add(int(match.group(1)))
+    herdr = runtime() == "herdr"
+    for number in sorted(tickets):
+        terminal = live.get(number)
+        pr = pull_request(number)
+        grade = next((l["name"][11:] for l in (pr or {}).get("labels", []) if l["name"].startswith("confidence:")), "-")
+        if herdr:
+            where = f"{terminal['address']} {terminal.get('status', 'starting')}" if terminal else "no terminal"
+        else:
+            where = str(worktree(number)[0] or "no worktree")
+        link = f"{pr['url']} {pr['state'].lower()}{' draft' if pr['isDraft'] else ''}" if pr else "no PR"
+        print(f"#{number}\t{where}\tconfidence {grade}\t{link}")
+    if not tickets:
+        print("no ticket workers or ticket worktrees")
+
+
+def show_runtime(_args):
+    print(runtime())
+
+
+def workflow_version():
+    """The commit of this workflow, so a pull request can be traced to the rules that verified it."""
+    here = Path(__file__).resolve().parent
+    result = subprocess.run(["git", "-C", str(here), "rev-parse", "--short", "HEAD"], text=True, capture_output=True)
+    if result.returncode:
+        return "unknown"
+    dirty = subprocess.run(["git", "-C", str(here), "status", "--porcelain", "--", str(SKILLS)],
+                           text=True, capture_output=True).stdout.strip()
+    return result.stdout.strip() + ("-dirty" if dirty else "")
+
+
+def show_version(_args):
+    print(workflow_version())
+
+
+def checks(pr_number):
+    rollup = json.loads(run(["gh", "pr", "view", str(pr_number), "--json", "statusCheckRollup"]))["statusCheckRollup"]
+    if not rollup:
+        return "none", []
+    states = [(c.get("name") or c.get("context"), (c.get("conclusion") or c.get("state") or c.get("status") or "").upper())
+              for c in rollup]
+    bad = [name for name, state in states if state in {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}]
+    waiting = [name for name, state in states if state in {"", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED"}]
+    return ("red" if bad else "pending" if waiting else "green"), bad or waiting
+
+
+def content_keywords(rule, text):
+    """Words in a file that match a cap's `content`, outside what its `ignore` pattern removes."""
+    if rule.get("ignore"):
+        text = re.sub(rule["ignore"], "", text, flags=re.MULTILINE | re.DOTALL)
+    return sorted({word.upper() for word in re.findall(rule["content"], text, flags=re.IGNORECASE)})
+
+
+def flag_caps(settings, changed, read_file):
+    """Each cap's matches among the changed paths. `read_file` returns a path's text on the PR head, or ""."""
+    patterns = [WORKFLOW, *settings["workflow_paths"]]
+    caps = {"workflow_paths": [p for p in changed if any(re.search(pattern, p) for pattern in patterns)]}
+    for name, rule in settings["caps"].items():
+        if isinstance(rule, str):
+            caps[name] = [p for p in changed if re.search(rule, p, re.IGNORECASE)]
+            continue
+        caps[name] = []
+        for path in changed:
+            if not re.search(rule["path"], path):
+                continue
+            words = content_keywords(rule, read_file(path))
+            if words:
+                caps[name].append({"path": path, "keywords": words})
+    return caps
+
+
+def unproven_checks(settings, facts):
+    """The project's required checks the worker did not report as passed."""
+    passed = {c.get("name") for c in (facts or {}).get("checks", []) if c.get("result") == "pass"}
+    return [name for name in settings["required_checks"] if name not in passed]
+
+
+def grade_facts(args):
+    settings = config()
+    pr = pull_request(args.ticket) or fail(f"no pull request for ticket #{args.ticket}")
+    path, git_dir = worktree(args.ticket)
+    facts_file = git_dir / "delivery/confidence-facts.json" if git_dir else None
+    worker = json.loads(facts_file.read_text()) if facts_file and facts_file.exists() else None
+    head = pr["headRefOid"]
+    tested = (worker or {}).get("tested_sha")
+    changed = [f["path"] for f in json.loads(run(["gh", "pr", "view", str(pr["number"]), "--json", "files"]))["files"]]
+    if path:
+        # The head may hold commits made on GitHub, which the worktree does not have yet.
+        run(["git", "fetch", "--quiet", "origin", f"pull/{pr['number']}/head"], cwd=path)
+    since_test = None
+    if path and tested and not head.startswith(tested) and not tested.startswith(head):
+        since_test = run(["git", "diff", "--name-only", tested, head], cwd=path).splitlines()
+
+    def read_file(name):
+        deleted = not path or not run(["git", "ls-tree", head, "--", name], cwd=path)
+        return "" if deleted else run(["git", "show", f"{head}:{name}"], cwd=path)
+
+    caps = flag_caps(settings, changed, read_file)
+    ci, ci_detail = checks(pr["number"])
+    problems = []
+    if worker is None:
+        problems.append("worker facts file is missing")
+    elif not tested:
+        problems.append("worker facts name no tested_sha")
+    if worker and unproven_checks(settings, worker):
+        problems.append(f"not reported as passed: {', '.join(unproven_checks(settings, worker))}")
+    if ci != "green":
+        problems.append(f"CI is {ci}")
+    if pr["isDraft"]:
+        problems.append("pull request is a draft")
+    if pr.get("mergeable") == "CONFLICTING":
+        problems.append("pull request conflicts with its base")
+    print(json.dumps({
+        "ticket": args.ticket, "pr": pr["url"], "head_sha": head, "tested_sha": tested,
+        "head_is_tested": bool(tested) and (head.startswith(tested) or tested.startswith(head)),
+        "files_changed_since_test": since_test, "ci": ci, "ci_detail": ci_detail,
+        "caps": caps, "blocks_grading": problems,
+        # The highest grade these facts allow. The manager may grade lower, never higher.
+        "ceiling": "none" if problems else "medium" if any(caps.values()) or since_test else "high",
+        "workflow_version": workflow_version(),
+        "worker_facts": worker, "worker_facts_file": str(facts_file) if facts_file else None,
+    }, indent=2))
+
+
+def label(args):
+    pr = pull_request(args.ticket) or fail(f"no pull request for ticket #{args.ticket}")
+    for grade, color in GRADES.items():
+        run(["gh", "label", "create", f"confidence:{grade}", "--color", color, "--force",
+             "--description", f"Manager confidence grade: {grade}"])
+    drop = [f"confidence:{g}" for g in GRADES if g != args.grade]
+    command = ["gh", "pr", "edit", str(pr["number"]), "--remove-label", ",".join(drop)]
+    if args.grade != "clear":
+        command += ["--add-label", f"confidence:{args.grade}"]
+    run(command)
+    print(f"#{args.ticket} {pr['url']} confidence {args.grade}")
+
+
+def ticket(value):
+    return int(value.lstrip("#"))
+
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+commands = parser.add_subparsers(dest="command", required=True)
+for name, handler, about in [
+    ("brief", brief, "T3 Code: print the worker task for one ticket"),
+    ("spawn", spawn, "Herdr: start the worker terminal for one ticket"),
+    ("grade-facts", grade_facts, "print the checkable facts for a ticket's pull request"),
+]:
+    sub = commands.add_parser(name, help=about)
+    sub.add_argument("ticket", type=ticket)
+    if name == "spawn":
+        sub.add_argument("--model", help="passed to the worker command")
+        sub.add_argument("--effort", help="passed to the worker command")
+    sub.set_defaults(handler=handler)
+sub = commands.add_parser("label", help="set or clear the confidence label on a ticket's pull request")
+sub.add_argument("ticket", type=ticket)
+sub.add_argument("grade", choices=[*GRADES, "clear"])
+sub.set_defaults(handler=label)
+commands.add_parser("status", help="one line per ticket: worker, grade, pull request").set_defaults(handler=status)
+commands.add_parser("runtime", help="print t3, herdr or none").set_defaults(handler=show_runtime)
+commands.add_parser("version", help="print the commit of this workflow").set_defaults(handler=show_version)
+
+if __name__ == "__main__":
+    arguments = parser.parse_args()
+    arguments.handler(arguments)
