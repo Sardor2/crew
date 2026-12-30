@@ -19,7 +19,7 @@ The project supplies the facts this skill cannot know, in `docs/agents/delivery.
 
 - **Checks** — the commands and documents that define a verified candidate.
 - **Guides** — what to read before writing code.
-- **Acceptance testing** — which changes need a tester, which do not, and the interfaces a tester uses.
+- **Acceptance testing** — which changes need a tester, which do not, how many testers a ticket gets, the sandbox a tester runs in and the interfaces it uses.
 - **Branch and worktree** — only when they differ from the defaults in Prepare.
 
 `docs/agents/sandboxes.md` covers worktree preparation and the per-worktree runtime. When `docs/agents/delivery.md` is missing, stop and ask the owner to run `$crew-setup`.
@@ -61,7 +61,7 @@ Run every check delivery.md lists that applies to the ticket, and the production
 
 Decide from the acceptance criteria and delivery.md's acceptance testing section whether a consumer can independently exercise changed behavior.
 
-- Dispatch when delivery.md says so for this kind of change. Use one fresh `acceptance-tester`, or one per interface when the criteria span several, such as web and API. Each follows [tester.md](tester.md).
+- Dispatch when delivery.md says so for this kind of change. Use one fresh `acceptance-tester`, or one per interface when the criteria span several, such as web and API, unless delivery.md sets the number. Each follows [tester.md](tester.md).
 - Skip the tester when delivery.md exempts the change. Run applicable automated checks and the single review as usual. Record the reason locally. Missing infrastructure for a required scenario counts as blocked.
 - When dispatching, use the `acceptance-tester` agent definition (fallback: a fresh general agent told to follow tester.md). Supply the worktree, SHA, ticket, linked requirements, expected outcomes, run-specific evidence directory and relevant entry points, fixtures and roles. Start only required services and confirm their identity and readiness. Keep the implementation narrative private.
 

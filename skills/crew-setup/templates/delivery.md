@@ -25,6 +25,8 @@ Dispatch a tester for: <kinds of change a consumer can exercise, e.g. UI flows, 
 
 Skip the tester for: <kinds of change with no separate consumer scenario, e.g. internal refactoring, pure business logic, documentation, schema-only changes>.
 
+Testers: <one for the whole ticket, or one per interface. Whether a tester shares the worker's runtime or starts its own, and what a handoff to it names.>
+
 Interfaces:
 
 - **<interface>** — <how a tester reaches it: entry point, roles and logins, fixtures, the tool to drive it>
@@ -34,6 +36,10 @@ Interfaces:
 How the manager judges each cap in [crew.json](crew.json):
 
 - `<cap name>` — a cap when <the change really carries the risk>. <What merely matches by name> is not.
+
+## Manager
+
+<What `$captain` must do in this project beyond the shared skill: which model and effort each kind of ticket gets, which runtime to prefer, what to record for each handoff, what a dispatch message must never carry. Delete this section when there is nothing.>
 
 ## Parallel work
 
