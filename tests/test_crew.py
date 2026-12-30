@@ -45,7 +45,8 @@ class Config(unittest.TestCase):
             (root / "docs/agents").mkdir(parents=True)
             if text is not None:
                 (root / crew.CONFIG_PATH).write_text(text)
-            with mock.patch.object(crew, "main_checkout", lambda: root):
+            with mock.patch.object(crew, "main_checkout", lambda: root), \
+                    mock.patch.object(crew, "run", lambda command: str(root)):
                 return crew.config()
 
     def test_defaults_carry_the_project_name(self):

@@ -2,7 +2,7 @@
 """Mechanics for the captain skill: start ticket workers in T3 Code or Herdr and collect gradeable facts.
 
 Judgment stays in the captain skill. Every command stops and reports when a fact is missing.
-Run it from the project checkout. Project facts come from docs/agents/crew.json in the main checkout.
+Run it from the project checkout. Project facts come from that checkout's docs/agents/crew.json.
 """
 import argparse
 import json
@@ -40,7 +40,7 @@ def main_checkout():
 def config():
     """The project's crew.json with defaults filled in."""
     root = main_checkout()
-    file = root / CONFIG_PATH
+    file = Path(run(["git", "rev-parse", "--show-toplevel"])) / CONFIG_PATH
     if not file.exists():
         fail(f"{file} is missing; run the crew-setup skill in this project")
     try:

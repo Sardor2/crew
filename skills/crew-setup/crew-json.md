@@ -1,6 +1,6 @@
 # docs/agents/crew.json
 
-Read by `crew` from the main checkout. Every key is optional. An unknown key is an error.
+Read by `crew` from the checkout it runs in. Every key is optional. An unknown key is an error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
