@@ -143,7 +143,7 @@ def brief(args):
     repo = json.loads(run(["gh", "repo", "view", "--json", "nameWithOwner"]))["nameWithOwner"]
     task = (f"Deliver GitHub issue #{args.ticket} of {repo}. Follow "
             f"{SKILLS / 'deliver-with-verify/SKILL.md'} for `#{args.ticket} manager=t3`. "
-            "Your checkout is your own worktree for this ticket. You are the implementer: write the code "
+            "Your checkout is your own worktree for this ticket, unless docs/agents/delivery.md says how to create one. You are the implementer: write the code "
             "and the fixes yourself. Spawn only the subagents that skill calls for: the two reviewers "
             "and the acceptance testers.")
     print(json.dumps({"ticket": args.ticket, "issue_title": issue["title"],
